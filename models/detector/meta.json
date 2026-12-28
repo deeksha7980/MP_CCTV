@@ -1,7 +1,7 @@
 {
-  "version": "20261022-041612",
+  "version": "20261229-003211",
   "base": "yolo11n.pt (COCO)",
-  "init": "models/detector/stage1_frozen_best.pt",
+  "init": "cow_yolo11n_cbvd_before_neg.pt",
   "epochs": 10,
   "imgsz": 416,
   "freeze": 0,
@@ -48,5 +48,7 @@
       "note": "rejected: early-stopped, never beat stage 2 on VAL"
     }
   ],
-  "selected_by": "best VAL mAP50 (test videos never used for selection)"
+  "selected_by": "VAL: AP50 drop <= 0.01 and false-picture rate <= 0.5 x old",
+  "conf": 0.35,
+  "extra_data": "COCO val2017: 700 pictures without animals + 60 % of the cow pictures"
 }

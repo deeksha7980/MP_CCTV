@@ -10,7 +10,7 @@ Secrets come only from TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID environment variabl
 """
 import hashlib
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import cv2
@@ -83,8 +83,19 @@ def alert_snapshot(job_id, video_result):
     return None
 
 
-def evaluate_rule(audio_result):
-    """Return list of windows that satisfy the rule (empty if not met / not evaluable)."""
+def clip_snapshot(job_id, path, at_s):
+    """Camera alerts: the picture recorded at the moment of the sound."""
+    out = config.JOBS_DIR / job_id / "alert_frame.jpg"
+    cap = cv2.VideoCapture(str(path))
+    cap.set(cv2.CAP_PROP_POS_MSEC, at_s * 1000)
+    ok, frame = cap.read()
+    cap.release()
+    return out if ok and cv2.imwrite(str(out), frame, [cv2.IMWRITE_JPEG_QUALITY, 85]) else None
+
+
+def evaluate_rule(audio_result, source="upload"):
+    """Return list of windows that satisfy the rule (empty if not met / not evaluable).
+    Camera audio is continuous, so there a window must also sound like an animal."""
     if not audio_result or audio_result.get("status") != "completed":
         return [], "audio not analysed"
     models = audio_result.get("models", {})
@@ -95,28 +106,40 @@ def evaluate_rule(audio_result):
     hits = [w for w in audio_result.get("timeline", [])
             if w.get("active") and w.get(ps) is not None and w.get(pc) is not None
             and w[ps] >= config.ALERT_STRESS_THRESHOLD and w[pc] >= config.ALERT_HFC_THRESHOLD]
+    if source == "cctv" and hits:
+        hits = [w for w in hits if (w.get("cattle_sound_score") or 0) >= config.CCTV_ALERT_ANIMAL_SCORE]
+        if not hits:
+            return [], "matching sound was not clearly an animal call (barn noise)"
     return hits, None
 
 
-def process_job_alert(job_id, audio_path, audio_result, video_result=None):
-    hits, reason = evaluate_rule(audio_result)
+def process_job_alert(job_id, audio_path, audio_result, video_result=None, source="upload", captured_at=None):
+    hits, reason = evaluate_rule(audio_result, source)
+    cooldown = config.CCTV_ALERT_COOLDOWN_S if source == "cctv" else config.ALERT_COOLDOWN_S
     if not hits:
         return dict(rule=RULE, triggered=False, status="not_triggered", reason=reason or "criteria not met")
     dedup_key = f"{RULE}:{file_sha256(audio_path)[:32]}"
     best = max(hits, key=lambda w: min(w.get("p_stressed", 0), w.get("p_HFC", 0)))
+    when = datetime.fromisoformat(captured_at or db.now()) + timedelta(seconds=best["start_s"])
     lines = [
-        "CowCareAI monitoring alert (experimental)",
-        f"Job: {job_id}",
-        f"Rule: audio stress >= {config.ALERT_STRESS_THRESHOLD:.2f} AND high-frequency call >= {config.ALERT_HFC_THRESHOLD:.2f}",
-        f"Matching 2 s windows: {len(hits)} (strongest at {best['start_s']}-{best['end_s']} s: "
-        f"stress {best.get('p_stressed', 0):.2f}, HFC {best.get('p_HFC', 0):.2f})",
+        "🔴 CowCareAI: Potential concern detected",
+        "What we heard: a high-pitched cow call that sounds stressed.",
+        f"When: {when.astimezone():%d %b %Y, %I:%M %p}" if source == "cctv" else
+        f"Where: in the recording you uploaded, at {best['start_s']:.0f} seconds",
     ]
     if video_result and video_result.get("status") == "completed":
         d = video_result.get("detection", {})
-        lines.append(f"Video: {d.get('unique_tracks', 0)} tracked cows, max {d.get('max_cows_in_frame', 0)} per frame")
-    lines.append("Vocalisation-based screening only - not a diagnosis.")
+        if (video_result.get("animal_check") or {}).get("confirmed") is False:
+            lines.append("Cows seen: none for certain")
+        else:
+            lines.append(f"Cows seen: up to {d.get('max_cows_in_frame', 0)}")
+    lines.append("What to do: please check your cows. Look for injury, and check water, feed and heat. "
+                 "Call your vet if a cow looks unwell.")
+    lines.append("This is an automatic hint, not a medical diagnosis.")
     msg = "\n".join(lines)
     snapshot = alert_snapshot(job_id, video_result)
+    if snapshot is None and source == "cctv":
+        snapshot = clip_snapshot(job_id, audio_path, best["start_s"])
 
     if db.alert_sent_with_key(dedup_key, within_s=config.ALERT_DEDUP_WINDOW_S):
         status, err = "duplicate", (f"this audio file already triggered an alert in the last "
@@ -128,8 +151,8 @@ def process_job_alert(job_id, audio_path, audio_result, video_result=None):
         age = None
         if last:
             age = (datetime.now(timezone.utc) - datetime.fromisoformat(last["created_at"])).total_seconds()
-        if age is not None and age < config.ALERT_COOLDOWN_S:
-            status, err = "cooldown", f"previous alert {age:.0f} s ago (cooldown {config.ALERT_COOLDOWN_S} s)"
+        if age is not None and age < cooldown:
+            status, err = "cooldown", f"previous alert {age:.0f} s ago (cooldown {cooldown} s)"
         else:
             ok, err = send_telegram(msg, photo=snapshot)
             status = "sent" if ok else "failed"

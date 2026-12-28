@@ -33,6 +33,7 @@ REPORTS = {
 class Registry:
     def __init__(self):
         self._lock = threading.Lock()
+        self.scene_lock = threading.Lock()
         self._cache = {}
         self.errors = {}
 
@@ -64,10 +65,41 @@ class Registry:
             return YOLO(str(config.YOLO_WEIGHTS))
         return self._get("detector", load) if config.YOLO_WEIGHTS.exists() else None
 
+    def scene_checker(self):
+        """General COCO model: confirms that a clip shows an animal, and adds cows the barn detector misses.
+        One shared instance, so use it only while holding scene_lock."""
+        def load():
+            from ultralytics import YOLO
+            return YOLO(str(config.SCENE_CHECK_WEIGHTS))
+        return self._get("scene_checker", load) if config.SCENE_CHECK_WEIGHTS.exists() else None
+
     def new_detector(self):
         """Fresh detector instance (tracker state is per-instance, so one per video)."""
         from ultralytics import YOLO
-        return YOLO(str(config.YOLO_WEIGHTS)) if config.YOLO_WEIGHTS.exists() else None
+        if not config.YOLO_WEIGHTS.exists():
+            return None
+        model = YOLO(str(config.YOLO_WEIGHTS))
+        if config.GENERAL_COW_CONF > 0 and config.YOLO_WEIGHTS == config.FINETUNED_DETECTOR:
+            model.add_callback("on_predict_postprocess_end", self._add_general_cows)  # runs before the tracker
+        return model
+
+    def _add_general_cows(self, predictor):
+        """Add cows seen only by the general model to the barn detector's boxes."""
+        import torch
+        general = self.scene_checker()
+        if general is None:
+            return
+        for r in predictor.results:
+            with self.scene_lock:
+                extra = general.predict(r.orig_img, classes=[config.YOLO_COW_CLASS], conf=config.GENERAL_COW_CONF,
+                                        imgsz=config.GENERAL_COW_IMGSZ, verbose=False, device="cpu")[0].boxes.data
+            boxes = r.boxes.data
+            for b in extra:  # strongest first
+                if not len(boxes) or _overlap(b, boxes).max() < config.GENERAL_COW_OVERLAP:
+                    b = b.clone()
+                    b[5] = 0  # the barn detector's single class
+                    boxes = torch.cat([boxes, b[None]])
+            r.update(boxes=boxes)
 
     def crop_embedder(self):
         from backend.models.behavior import CropEmbedder
@@ -120,6 +152,14 @@ class Registry:
                                                               if s["cow_detector"].get("meta") else "")
         v["cnn14_embedder"] = config.CNN14_WEIGHTS.name
         return v
+
+
+def _overlap(a, b):
+    """Shared area of box a with each box in b, relative to the smaller of the two."""
+    w = (a[2].minimum(b[:, 2]) - a[0].maximum(b[:, 0])).clamp(0)
+    h = (a[3].minimum(b[:, 3]) - a[1].maximum(b[:, 1])).clamp(0)
+    smaller = ((a[2] - a[0]) * (a[3] - a[1])).minimum((b[:, 2] - b[:, 0]) * (b[:, 3] - b[:, 1]))
+    return w * h / smaller.clamp(1)
 
 
 def _slim(m):

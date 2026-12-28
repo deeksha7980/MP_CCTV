@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { api, fmtDate, fmtNum } from '../services/api.js'
-import { Card, Progress, StatusBadge, usePoll } from '../components/ui.jsx'
+import { api, fmtDate, fmtNum } from '../../services/api.js'
+import { Card, Progress, StatusBadge, usePoll } from '../../components/ui.jsx'
 
 export default function Jobs() {
   const nav = useNavigate()
@@ -25,7 +25,7 @@ export default function Jobs() {
     <div className="stack">
       <div className="page-head">
         <div><h1>Analysis jobs</h1><p>{data ? `${data.total} job(s)` : 'Loading…'}</p></div>
-        <div className="btn-row"><button className="btn" onClick={cleanup}>Clean up old jobs</button><Link className="btn primary" to="/new">＋ New</Link></div>
+        <div className="btn-row"><button className="btn" onClick={cleanup}>Clean up old jobs</button><Link className="btn primary" to="/upload">＋ New</Link></div>
       </div>
       {err && <div className="notice danger">{err}</div>}
       {msg && <div className="notice info">{msg}</div>}

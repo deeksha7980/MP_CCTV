@@ -1,7 +1,7 @@
 import { Fragment } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { api, fmtDate, fmtNum } from '../services/api.js'
-import { Badge, Card, Stat, StatusBadge, usePoll } from '../components/ui.jsx'
+import { api, fmtDate, fmtNum } from '../../services/api.js'
+import { Badge, Card, Stat, StatusBadge, usePoll } from '../../components/ui.jsx'
 
 export default function Overview() {
   const nav = useNavigate()
@@ -16,7 +16,7 @@ export default function Overview() {
     <div className="stack">
       <div className="page-head">
         <div><h1>Overview</h1><p>Audio and video analysis of cattle behaviour and vocalisations.</p></div>
-        <Link className="btn primary" to="/new">＋ New analysis</Link>
+        <Link className="btn primary" to="/upload">＋ New analysis</Link>
       </div>
       {hErr && <div className="notice danger">Backend unreachable: {hErr}. Start it with <code>run_backend.bat</code>.</div>}
       <div className="grid grid-4">
@@ -28,8 +28,8 @@ export default function Overview() {
       </div>
 
       <div className="grid grid-2">
-        <Card title="Recent jobs" actions={<Link to="/jobs">All jobs →</Link>}>
-          {!jobs?.items?.length ? <div className="empty">No analyses yet. <Link to="/new">Start one</Link>.</div> : (
+        <Card title="Recent jobs" actions={<Link to="/advanced/jobs">All jobs →</Link>}>
+          {!jobs?.items?.length ? <div className="empty">No analyses yet. <Link to="/upload">Start one</Link>.</div> : (
             <div className="table-wrap"><table>
               <thead><tr><th>Created</th><th>Inputs</th><th>Status</th><th>Alert</th></tr></thead>
               <tbody>{jobs.items.map((j) => (

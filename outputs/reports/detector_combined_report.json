@@ -1,0 +1,24 @@
+{
+  "barn_test": {
+    "AP50": 0.6463,
+    "precision_at_conf": 0.7758,
+    "recall_at_conf": 0.684,
+    "count_MAE": 1.928,
+    "gt_boxes": 3677,
+    "images": 485,
+    "conf_threshold": 0
+  },
+  "coco_cows_test": {
+    "AP50": 0.484,
+    "precision_at_conf": 0.7812,
+    "recall_at_conf": 0.5102,
+    "count_MAE": 1.188,
+    "gt_boxes": 98,
+    "images": 32,
+    "conf_threshold": 0
+  },
+  "false_images_test": 0.009,
+  "general_conf": 0.25,
+  "general_imgsz": 416,
+  "barn_conf": 0.35
+}

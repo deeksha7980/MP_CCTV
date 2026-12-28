@@ -3,15 +3,15 @@
   "results": {
     "cbvd_finetuned_yolo11n_416": {
       "AP50": 0.7766,
-      "precision_at_conf": 0.7355,
-      "recall_at_conf": 0.7085,
-      "count_MAE": 1.685,
+      "precision_at_conf": 0.7764,
+      "recall_at_conf": 0.6837,
+      "count_MAE": 1.932,
       "gt_boxes": 3677,
       "images": 485,
-      "conf_threshold": 0.3,
-      "weights": "D:\\Desktop\\Project_real\\models\\detector\\cow_yolo11n_cbvd.pt",
+      "conf_threshold": 0.35,
+      "weights": "D:\\Desktop\\Major_Project_All\\Project_real\\models\\detector\\cow_yolo11n_cbvd.pt",
       "classes": null,
-      "ms_per_image": 82.1,
+      "ms_per_image": 83.7,
       "imgsz": 416,
       "model_names": {
         "0": "item"
@@ -25,11 +25,11 @@
       "gt_boxes": 3677,
       "images": 485,
       "conf_threshold": 0.25,
-      "weights": "D:\\Desktop\\Project_real\\models\\pretrained\\yolo11n.pt",
+      "weights": "D:\\Desktop\\Major_Project_All\\Project_real\\models\\pretrained\\yolo11n.pt",
       "classes": [
         19
       ],
-      "ms_per_image": 122.5,
+      "ms_per_image": 115.0,
       "imgsz": 640,
       "model_names": null
     },
@@ -41,7 +41,7 @@
       "gt_boxes": 3677,
       "images": 485,
       "conf_threshold": 0.25,
-      "weights": "D:\\Desktop\\Project_real\\models\\pretrained\\yolo11n.pt",
+      "weights": "D:\\Desktop\\Major_Project_All\\Project_real\\models\\pretrained\\yolo11n.pt",
       "classes": [
         14,
         15,
@@ -54,7 +54,7 @@
         22,
         23
       ],
-      "ms_per_image": 120.9,
+      "ms_per_image": 114.3,
       "imgsz": 640,
       "model_names": null
     },
@@ -66,11 +66,11 @@
       "gt_boxes": 3677,
       "images": 485,
       "conf_threshold": 0.25,
-      "weights": "D:\\Desktop\\Project_real\\models\\pretrained\\yolov8n.pt",
+      "weights": "D:\\Desktop\\Major_Project_All\\Project_real\\models\\pretrained\\yolov8n.pt",
       "classes": [
         19
       ],
-      "ms_per_image": 120.1,
+      "ms_per_image": 114.7,
       "imgsz": 640,
       "model_names": null
     },
@@ -82,7 +82,7 @@
       "gt_boxes": 3677,
       "images": 485,
       "conf_threshold": 0.25,
-      "weights": "D:\\Desktop\\Project_real\\models\\pretrained\\yolov8n.pt",
+      "weights": "D:\\Desktop\\Major_Project_All\\Project_real\\models\\pretrained\\yolov8n.pt",
       "classes": [
         14,
         15,
@@ -95,7 +95,7 @@
         22,
         23
       ],
-      "ms_per_image": 120.5,
+      "ms_per_image": 113.0,
       "imgsz": 640,
       "model_names": null
     },
@@ -116,7 +116,7 @@
       }
     }
   },
-  "in_use": "D:\\Desktop\\Project_real\\models\\detector\\cow_yolo11n_cbvd.pt",
+  "in_use": "D:\\Desktop\\Major_Project_All\\Project_real\\models\\detector\\cow_yolo11n_cbvd.pt",
   "caveats": [
     "Confidence threshold of the deployed detector (0.30) was chosen on VAL videos; other rows use 0.25.",
     "GT boxes may omit partially visible cows; precision is a lower bound for all detectors.",

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { api, fmtDate } from '../services/api.js'
-import { Badge, Card, StatusBadge, usePoll } from '../components/ui.jsx'
+import { api, fmtDate } from '../../services/api.js'
+import { Badge, Card, StatusBadge, usePoll } from '../../components/ui.jsx'
 
 export default function Alerts() {
   const [data, err] = usePoll(api.alerts, [], 8000)

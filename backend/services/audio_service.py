@@ -58,6 +58,36 @@ def analyze_audio(path, progress=lambda f, s: None, source="upload"):
     return analyze_waveform(decode_audio(path), progress, file_info=probe_audio(path), source=source)
 
 
+def analyze_two_sides(left, right, progress=lambda f, s: None, source="upload"):
+    """Left and right microphone files of the same moment. Each side is analysed on its own; the overall result
+    averages over the active windows of both sides, the same aggregation as for one file."""
+    sides = {}
+    for i, (name, path) in enumerate((("left", left), ("right", right))):
+        sides[name] = analyze_audio(path, lambda f, s, i=i, name=name: progress((i + f) / 2, f"{name}: {s}"), source)
+    parts = list(sides.values())
+    timeline = [dict(w, side=k) for k, p in sides.items() for w in p["timeline"]]
+    models = {}
+    for key in ("stress", "call_type"):
+        m = dict(parts[0]["models"][key])
+        if m.get("available"):
+            pos = m["positive_label"]
+            neg = next((k for p in parts for k in (p["models"][key].get("probabilities") or {}) if k != pos), None)
+            ps = [w[f"p_{pos}"] for w in timeline if w.get(f"p_{pos}") is not None]
+            mean = float(np.mean(ps)) if ps else None
+            hit = mean is not None and mean >= m["threshold"]
+            m.update(file_probability_positive=mean, prediction=None if mean is None else pos if hit else neg,
+                     confidence=None if mean is None else mean if hit else 1 - mean,
+                     probabilities=None if mean is None else {pos: mean, neg: 1 - mean},
+                     max_window_probability=max(ps) if ps else None,
+                     fraction_windows_positive=float(np.mean([p >= m["threshold"] for p in ps])) if ps else None)
+        models[key] = m
+    scores = [p["cattle_sound_score_max"] for p in parts if p["cattle_sound_score_max"] is not None]
+    return dict(parts[0], windows_total=len(timeline), windows_active=sum(p["windows_active"] for p in parts),
+                cattle_sound_score_max=max(scores) if scores else None, models=models, timeline=timeline,
+                warnings=list(dict.fromkeys(w for p in parts for w in p["warnings"])),
+                sides={k: dict(file_info=p["file_info"], models=p["models"]) for k, p in sides.items()})
+
+
 def analyze_waveform(y, progress=lambda f, s: None, file_info=None, source="upload"):
     """Analyse 16 kHz mono float32 samples already in memory (shared by files and live streams).
     source='cctv' uses the stress model trained for 8 kHz camera microphones, when it is available."""

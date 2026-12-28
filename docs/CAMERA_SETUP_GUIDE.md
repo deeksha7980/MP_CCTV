@@ -6,6 +6,16 @@
  Laptop Wi-Fi ··· farmer's phone hotspot (internet for Telegram; phones open the dashboard)
 ```
 
+## Easiest for testing at home: use your Wi-Fi router
+
+If you have a router, you need no USB adapter and can skip Step 2: run the Cat6 cable from the camera to a free **LAN**
+port on the router, power the camera with its 12 V adapter, and keep the laptop on that router's Wi-Fi. Then start at
+Step 3. If the camera keeps a fixed address outside the router's range (e.g. 192.168.1.108 while the router uses
+192.168.0.x), `find_camera.py` may still list it through ONVIF, but the web page will not open until the laptop also has
+an address in the camera's range.
+
+> **This camera (found 2026-12-25):** address `192.168.1.250`, not 192.168.1.108. Use 192.168.1.250 in the steps below.
+
 ## Step 1 – Connect the hardware (camera unpowered while cabling)
 
 1. Plug the **USB-to-Ethernet adapter** into a laptop USB port (blue USB 3.0 port if available). Wait ~30 s while
@@ -37,7 +47,7 @@ No gateway is set on purpose – internet keeps using Wi-Fi (the hotspot). To un
 ## Step 3 – Find the camera
 
 ```powershell
-cd D:\Desktop\Project_real
+cd D:\Desktop\Major_Project_All\Project_real
 python tools\find_camera.py
 ```
 
@@ -46,7 +56,7 @@ If the camera is in a different subnet, set the laptop to an address in that sub
 
 ## Step 4 – First login in the browser (you type the password – never share it)
 
-1. Open `http://<camera-ip>` in Chrome/Edge (e.g. `http://192.168.1.108`).
+1. Open `http://<camera-ip>` in Chrome/Edge (`http://192.168.1.250`).
 2. New CP PLUS cameras ask you to **initialise**: choose a strong admin password and write it down.
 3. Settings to change (names can differ slightly between firmware versions):
    * **Camera → Video / Encode**: Main stream **H.264** (not H.265), 1920×1080, 25 fps. Sub stream **H.264**, 640×480 or D1.
@@ -58,11 +68,11 @@ If the camera is in a different subnet, set the laptop to an address in that sub
 
 ## Step 5 – Put the stream addresses in `.env`
 
-Open `D:\Desktop\Project_real\.env` in VS Code and add (replace the password and IP):
+Open `D:\Desktop\Major_Project_All\Project_real\.env` in VS Code and add (replace the password and IP):
 
 ```
-CCTV_RTSP_MAIN_URL=rtsp://cowcare:YOUR_PASSWORD@192.168.1.108:554/cam/realmonitor?channel=1&subtype=0
-CCTV_RTSP_SUB_URL=rtsp://cowcare:YOUR_PASSWORD@192.168.1.108:554/cam/realmonitor?channel=1&subtype=1
+CCTV_RTSP_MAIN_URL=rtsp://cowcare:YOUR_PASSWORD@192.168.1.250:554/cam/realmonitor?channel=1&subtype=0
+CCTV_RTSP_SUB_URL=rtsp://cowcare:YOUR_PASSWORD@192.168.1.250:554/cam/realmonitor?channel=1&subtype=1
 ```
 
 `.env` is never committed or sent to the browser. If the password contains `@ : / ? #`, avoid those characters
@@ -77,6 +87,15 @@ python tools\camera_check.py --analyze   # + 30 s clip analysed by all four mode
 
 The microphone test only passes if the recording is not silent – speak or clap near the camera during the 15 s.
 
+## Step 7 – Start live monitoring
+
+1. Restart the app (`python app.py`) so it reads the new `.env`.
+2. Open **Live Camera**. Monitoring starts by itself with the app; the picture with boxes appears within about half a minute, the first sound result after about a minute.
+3. Optional: `COWCARE_CCTV_AUTOSTART=0` in `.env` stops monitoring from starting with the app.
+
+Audio is analysed for every 30 s clip and video about every 2 minutes. Clips are kept for 24 h (at most 40 GB); clips that
+raised an alert are kept until you delete them.
+
 ## Troubleshooting
 
 | Symptom | Likely cause / fix |
@@ -85,5 +104,6 @@ The microphone test only passes if the recording is not silent – speak or clap
 | `find_camera.py` finds nothing | camera still booting (wait 2 min); laptop not in the camera's subnet (Step 2); Windows Firewall blocking replies on a *Public* network (temporarily: Settings → Network → Ethernet → *Private*) |
 | `401 Unauthorized` | wrong user/password in `.env` |
 | `404` / `Not Found` | RTSP path differs on this firmware – check the camera page *Network → Port/RTSP* or ONVIF Device Manager |
+| `camera_check.py` says **BAD LINK** | damaged cable or loose plug. Re-seat both ends; if it stays bad, run the adapter at 10 Mbps (Device Manager → USB Ethernet adapter → Advanced → *LinkSpeed/DuplexMode* = *10MB Half*, *Energy-Efficient Ethernet* = *Disabled*). This took this camera from 40% loss to 0% on 2026-12-25 |
 | No audio stream | audio not enabled for the main stream (Step 4) |
 | Audio stream but silent | microphone input disabled/volume 0 in the camera's audio page |

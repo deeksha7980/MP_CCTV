@@ -49,6 +49,9 @@ models/*_backup_*/
 models/audio_stress_with_bt_copies/
 models/detector/stage1_frozen_best.pt
 models/detector/stage2_best.pt
+models/detector/candidate_neg.pt
+models/detector/cow_yolo11n_cbvd_before_neg.pt
+models/detector/runs/**/weights/
 
 # Training logs and backup reports
 models/detector/train_log*.txt

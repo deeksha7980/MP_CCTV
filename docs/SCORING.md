@@ -52,6 +52,19 @@ Fires when **one and the same 2-s audio window** (above the silence threshold) h
 * P(stressed) ≥ `COWCARE_ALERT_STRESS_THRESHOLD` (default 0.70) **and**
 * P(HFC) ≥ `COWCARE_ALERT_HFC_THRESHOLD` (default 0.70).
 
+**Camera clips (`source = cctv`) have one more condition:** the window's AudioSet animal-sound score must be at least
+`COWCARE_CCTV_ALERT_ANIMAL_SCORE` (default 0.5), and the cooldown is `COWCARE_CCTV_ALERT_COOLDOWN_S` (default 600 s).
+Both call models label any sound, including barn noise. Check of 2026-12-25 with simulated G.711 audio, files that alert:
+
+| Audio | without the check | with the check (0.5) |
+|---|---|---|
+| 40 CBVD-5 barn soundtracks (unlabelled; may contain real calls) | 35 | 8 |
+| 30 CowRumIA "stressed" test clips | 22 | 21 |
+| 30 BovineTalk test calls | 20 | 2 |
+
+The threshold was picked on these small samples, so this is not a held-out estimate. It misses most BovineTalk-style calls;
+re-tune it with recordings from the real camera.
+
 Safeguards:
 
 * **De-duplication** – SHA-256 of the audio file; the same file does not alert again within `COWCARE_ALERT_DEDUP_WINDOW_S` (default 10 min).
@@ -64,3 +77,18 @@ Safeguards:
   video are not synchronised, so the photo does not show which cow made the sound (this note was removed from the
   message text at the project owner's request and is kept in the dashboard and this document).
 * Secrets only from `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`; the token is never logged or echoed in errors.
+
+## Finding cows: two models together
+
+The barn detector (confidence 0.35) was trained on barn cameras and misses large cows in a field or on a screen. Cows found by the
+general YOLO11n model (class "cow", confidence 0.25, 416 px) are added when they overlap an existing box by less than 60 % of the
+smaller box. Uploads and the live view both use this. `GENERAL_COW_CONF=0` in `.env` turns it off.
+
+| Held-out test pictures | Result with both models |
+|---|---|
+| Barn cows (485 pictures) | precision 0.776, recall 0.684, count error 1.93 |
+| Cows in other places (32 pictures) | precision 0.78, recall 0.51 |
+| Pictures without animals (1,000) with a false cow | 0.9 % |
+
+On the validation barn pictures the scores did not change; recall on cows in other places rose from 0.36 to 0.56 (these pictures were
+also used to train the barn detector). Source: `outputs/reports/detector_combined_report.json`.

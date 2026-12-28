@@ -10,10 +10,12 @@ import queue
 import threading
 import time
 import traceback
+from datetime import datetime
 
 from backend import config
 from backend.database import db
 from backend.services import alerts, scoring
+from backend.services.live_service import view
 from backend.services.model_registry import registry
 
 log = logging.getLogger("cowcare.jobs")
@@ -59,6 +61,7 @@ def run_job(job_id):
     t0 = time.time()
     db.update_job(job_id, status="running", stage="starting", progress=0.01, model_versions=registry.versions())
     out = job_dir(job_id)
+    source = job.get("source") or "upload"
     has_v, has_a = bool(job["video_path"]), bool(job["audio_path"])
     span_v = 0.75 if (has_v and has_a) else 1.0
 
@@ -81,10 +84,11 @@ def run_job(job_id):
         result["video"] = dict(status="not_provided")
     if has_a:
         try:
-            from backend.services.audio_service import analyze_audio
+            from backend.services.audio_service import analyze_audio, analyze_two_sides
             base = span_v if has_v else 0.0
-            result["audio"] = analyze_audio(job["audio_path"], prog(base, (1 - base) * 0.98),
-                                            source=job.get("source") or "upload")
+            files = [job["audio_path"], job["audio2_path"]] if job.get("audio2_path") else [job["audio_path"]]
+            result["audio"] = (analyze_two_sides if len(files) == 2 else analyze_audio)(
+                *files, prog(base, (1 - base) * 0.98), source=source)
         except Exception as e:
             log.exception("audio failed for %s", job_id)
             result["audio"] = dict(status="failed", error=f"{type(e).__name__}: {e}")
@@ -92,11 +96,16 @@ def run_job(job_id):
     else:
         result["audio"] = dict(status="not_provided")
 
+    if source == "cctv" and not has_v and result["audio"].get("status") == "completed":
+        # the picture of this clip was already analysed live: use it for the combined score
+        live = view.window(datetime.fromisoformat(job["captured_at"]), result["audio"]["file_info"]["duration_s"])
+        result["video"] = live or result["video"]
     result["combined"] = scoring.combined_score(result["video"], result["audio"])
     alert = dict(status="not_evaluated", reason="no audio")
     if has_a and result["audio"].get("status") == "completed":
         try:
-            alert = alerts.process_job_alert(job_id, job["audio_path"], result["audio"], result["video"])
+            alert = alerts.process_job_alert(job_id, job["audio_path"], result["audio"], result["video"],
+                                             source=source, captured_at=job.get("captured_at"))
         except Exception as e:
             log.exception("alert failed")
             alert = dict(status="failed", reason=str(e))
@@ -107,6 +116,9 @@ def run_job(job_id):
     (out / "result.json").write_text(json.dumps(result, indent=2, default=str))
     db.update_job(job_id, status=status, stage="done" if ok_any else "failed", progress=1.0, result=result,
                   alert_status=alert.get("status"), error="; ".join(errors) or None, runtime_s=runtime)
+    if source == "cctv":
+        from backend.services import farm_service
+        farm_service.note_clip(job["captured_at"], result["audio"])
     log.info("job %s %s in %.1fs", job_id, status, runtime)
 
 

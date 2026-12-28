@@ -1,6 +1,10 @@
 # CCTV integration and mobile access – understanding and phased roadmap
 
-Status: **planning only – no code changed yet.** Written 2026-11-16 after re-inspecting the actual source in
+> **Update 2026-12-29:** the live view now analyses the picture directly (about 3 looks per second, newest frame only), from the
+> same single RTSP connection as the recorder. Recorded clips get the sound analysis. See `backend/services/live_service.py`.
+
+Status (2026-12-25): **Phases 0, 2, 3 and 4 are built** and tested with the simulated camera only; Phase 1 (real camera),
+5 (phones) and 6 (hardening) are open. The preview uses polled JPEGs instead of an MJPEG stream. Text below was written 2026-11-16 after re-inspecting the actual source in
 `D:\Desktop\Project_real` (no ZIP needed – the workspace is the source). Labels: **[V]** verified on this machine or in
 code, **[D]** from documentation, **[E]** estimate, **[H]** hypothesis to test on the real camera.
 

@@ -1,6 +1,7 @@
 # CowCareAI – sensor-free cattle monitoring (audio + video)
 
-Final-year project. Upload a farm **video** and/or a cattle **audio** recording; the app detects and tracks cows,
+Final-year project. Watch a **live CCTV camera**, or upload a farm **video** and/or **audio** recordings (one file, or left and
+right). The website is written for farmers, in English and Kannada. The app detects and tracks cows,
 recognises five behaviours, classifies vocalisations (stress vs calm, high- vs low-frequency call), produces an
 annotated video, an experimental 70/30 monitoring score and optional Telegram alerts.
 
@@ -28,7 +29,9 @@ run_backend.bat          :: API + dashboard on http://127.0.0.1:8000
 * Dashboard: http://127.0.0.1:8000 · API docs: http://127.0.0.1:8000/docs
 * Frontend hot reload (optional): `run_frontend_dev.bat` → http://localhost:5173 (proxies `/api` to port 8000)
 * Telegram (optional): copy `.env.example` → `.env`, set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`, restart,
-  then **Alerts → Send test alert**. Without them, alerts are still evaluated and logged as `not_configured`.
+  then **Settings → Send a Test Message**. Without them, alerts are still evaluated and logged as `not_configured`.
+* Live camera (optional): follow [docs/CAMERA_SETUP_GUIDE.md](docs/CAMERA_SETUP_GUIDE.md), then open **Live Camera**. Monitoring starts with the app
+  (`COWCARE_CCTV_AUTOSTART=0` turns that off). Technical pages: **Settings → Advanced settings**.
 * Command-line analysis: `.venv\Scripts\python -m backend.run_analysis --video clip.mp4 --audio call.wav`
 * Tests: `.venv\Scripts\python -m pytest -q`
 * Retrain everything from the original datasets: `train_all.bat` (cached steps are skipped; see *Training* below).
@@ -42,7 +45,7 @@ stop it with **Ctrl+C** in the terminal. (`python app.py` in any terminal does t
 
 More options:
 
-1. **File → Open Folder…** → `D:\Desktop\Project_real`. Accept the recommended extensions (Python, Python Debugger).
+1. **File → Open Folder…** → `D:\Desktop\Major_Project_All\Project_real`. Accept the recommended extensions (Python, Python Debugger).
 2. The interpreter is preset to `.venv\Scripts\python.exe` (`.vscode/settings.json`); if VS Code asks, pick it via
    **Ctrl+Shift+P → Python: Select Interpreter**.
 3. **Start the app:** **Ctrl+Shift+B** (default build task *CowCare: run app*) → open http://127.0.0.1:8000.
@@ -81,13 +84,20 @@ threshold tuning**. Full reports: `outputs/reports/*.json`. Plain-language expla
 |---|---|---|---|---|
 | 1 | Stress vs calm vocalisation | CowRumIA, 599 clips (25 BovineTalk copies excluded); grouped split; test 107 stressed / 12 calm | frozen PANNs Cnn14 embedding + logistic regression (class-weighted) | macro-F1 **0.815** (95 % CI 0.67–0.92), balanced acc. 0.815, ROC-AUC 0.938; calm recall 8/12 |
 | 2 | HFC vs LFC call | BovineTalk 1,089 annotated calls, 19 cows; **4 unseen test cows** (195 HFC / 39 LFC) | log-mel/MFCC statistics + logistic regression (beat Cnn14 in grouped CV: AUC 0.979 vs 0.940) | macro-F1 **0.977** (cow-bootstrap CI 0.92–1.00), balanced acc. 0.982, ROC-AUC 0.998 |
-| 3 | Cow detection | CBVD-5: 742 keyframes of 372 train videos; val 81 / test 81 videos (all 485 test keyframes, 3,677 cows) | YOLO11n (COCO) fine-tuned at 416 px, 2 stages | AP50 **0.777**, precision 0.74 / recall 0.71 at conf 0.30 (chosen on val), count MAE 1.69 cows/frame; COCO YOLO11n only AP50 0.22 (recall 0.12) |
+| 3 | Cow detection | CBVD-5: 742 keyframes of 372 train videos + 747 COCO pictures (700 without animals); val 81 / test 81 videos (all 485 test keyframes, 3,677 cows) | YOLO11n (COCO) fine-tuned at 416 px, 2 stages | AP50 **0.777**, precision 0.78 / recall 0.68 at conf 0.35 (chosen on val), count MAE 1.94 cows/frame; marks a cow in **0.9 %** of 1,000 held-out pictures without animals (before: 64 %); COCO YOLO11n only AP50 0.22 (recall 0.12) |
 | 4 | Behaviour (5 classes) | CBVD-5 25,299 boxes; 375 / 81 / 81 videos, contiguous ID ranges per camera | frozen EfficientNet-B0 + MLP heads | primary macro-F1 **0.622** (CI 0.56–0.67); posture (stand/lying) **0.975**; activity 0.605 |
 
 Detector notes: the old project's fine-tuned YOLO scores AP50 0.96 on the same test keyframes, but it was trained on a random
 per-image split that included these test videos, so that number is not a valid estimate (reported as a leaky reference).
 Continuing training from the selected model with a restarted schedule (stage 3) did not improve val mAP50 (0.788 < 0.798), so the
 next lever is more training data – all 6 keyframes per video (3× images) and a longer schedule, ideally on a GPU.
+
+**False cows outside a barn (fixed 2026-12-29):** the first detector had only seen pictures with cows and marked clothes and
+blankets as cows. It was retrained with 700 pictures without animals. The rule was fixed before training and checked on
+validation data: at most half the false pictures, and at most 0.01 AP50 lost. On a room clip that was not used for training,
+frames with a false cow went from 25 of 40 to 0 of 40. The price is slightly lower recall in the barn (0.71 → 0.68). Report:
+`outputs/reports/detector_negatives_report.json`; the old weights are kept locally as `cow_yolo11n_cbvd_before_neg.pt`.
+A general COCO model still gives a second opinion; if it sees no animal, cows are not counted live, and an uploaded video says so.
 
 Audio thresholds: stress 0.57 and HFC 0.20 were tuned on out-of-fold training predictions. 0.20 is the lower edge of the
 search grid, so P(HFC) between 0.2 and 0.5 is a borderline call (e.g. the single LFC test error has P(HFC)=0.47). Probabilities
@@ -133,6 +143,7 @@ data/manifests/             verified manifests + summaries (small CSV/JSON)
 data/cache/                 cached audio windows & crop embeddings (re-created by training scripts)
 models/                     audio_*/model.joblib, behavior/heads.joblib, detector/cow_yolo11n_cbvd.pt, pretrained/
 outputs/reports/            evaluation reports;  outputs/jobs/<id>/  annotated.mp4, detections.csv, result.json
+frontend/src/i18n.jsx       every farmer text in English and Kannada
 uploads/<id>/               uploaded files (server-chosen names)
 tests/                      manifest, model, API, upload, video-serving tests
 docs/                       DATA_DECISIONS.md, SCORING.md
@@ -142,11 +153,13 @@ docs/                       DATA_DECISIONS.md, SCORING.md
 
 | Method | Route | Purpose |
 |---|---|---|
-| POST | `/api/jobs` (multipart `video`, `audio`) | upload + queue a job (202) |
+| POST | `/api/jobs` (multipart `video`, `audio`, `audio_right`) | upload + queue a job (202) |
 | GET | `/api/jobs`, `/api/jobs/{id}`, `/api/jobs/{id}/status` | history, full result, lightweight progress |
 | GET | `/api/jobs/{id}/artifacts/{video|detections|result}` | stream (Range) or `?download=true` |
 | DELETE | `/api/jobs/{id}` | delete job + files |
 | GET | `/api/models`, `/api/health` | model availability/metrics, system health (ffmpeg, Telegram, CPU) |
+| GET / POST | `/api/cctv/status`, `/api/cctv/frame.jpg` · `/api/cctv/start`, `/api/cctv/stop` | live camera (picture with boxes) |
+| GET | `/api/farm/summary`, `/api/farm/activity?day=`, `/api/farm/alerts` · POST `/api/farm/alerts/{id}/seen` | simple states for the farmer pages |
 | GET | `/api/alerts` · `/api/telegram/status` · POST `/api/telegram/test` | alert log and Telegram checks |
 | POST | `/api/maintenance/cleanup?older_than_days=7` | remove old finished jobs |
 
@@ -186,14 +199,20 @@ with bilinear interpolation (INTER_AREA cost 5 s per 10 s clip). TorchScript fre
 
 ## Verified
 
-* `pytest`: 31 tests – manifests & leakage (9), model loading, scoring policy, alert rule/cooldown/dedup (10),
-  API: health, models, upload validation (no file / bad type / empty / corrupt audio), audio-only job, missing model,
-  video+audio job, HTTP Range video serving (206/416), artifact allow-list, ffmpeg-missing fallback, Telegram
-  not configured (11).
+* `pytest`: 66 tests (manifests, models, alerts, API, uploads including left/right sound, camera service, live view, farmer pages).
 * End-to-end in the browser: job with CBVD test video 196 + CowRumIA test clip → annotated 1280×720 H.264 video
   plays and seeks in the dashboard; video, audio and combined pages render; no horizontal scrolling at 375 px width.
-* Not verified: a real Telegram delivery (no bot token on this machine) – use **Alerts → Send test alert** after
-  setting `.env`.
+* Telegram delivery: 10 alerts were sent successfully in October 2026.
+* Live view (2026-12-29) with the **simulated** camera: about 2.9 looks per second with 11–12 cows, 1.5–2.4 while an upload is
+  analysed; boxes, counts, sound, red alert, combined score, disconnect and automatic reconnect.
+* Real CP PLUS camera (2026-12-29, room without cows): live view at 2.7-3 looks per second, 0 cows counted, HD clips with sound
+  analysed, nothing skipped, no false alert; after the video connection was cut it was back in 5 s. Earlier that day the
+  camera had stopped answering completely until its power was unplugged; the app cannot repair that.
+* Cow videos shown to the camera on a phone (2026-12-29): the barn detector alone missed almost all of them, so cows found by
+  the general YOLO11n model are now added (docs/SCORING.md). Replaying those recordings gives up to 4, 2 and 3 cows instead of 0,
+  still too few for a dense herd. Live on the camera (phone videos again, 1 minute): two grazing
+  cows were counted correctly, 1-3 cows in a dense herd, and one large cow with lamp glare on its head was missed for 10 s.
+* Not verified: real cows on the real camera, long unattended runs, and the Kannada texts by a native speaker.
 
 ## Next improvements (by expected value)
 

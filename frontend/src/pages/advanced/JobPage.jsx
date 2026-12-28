@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState } from 'react'
 import { NavLink, Navigate, useParams } from 'react-router-dom'
-import { api, fmtDate, fmtNum, fmtPct, prettyLabel } from '../services/api.js'
-import { BEHAVIOR_COLORS, Badge, BarList, Card, LineChart, Progress, Stat, StackedBars, StatusBadge, usePoll } from '../components/ui.jsx'
+import { api, fmtDate, fmtNum, fmtPct, prettyLabel } from '../../services/api.js'
+import { BEHAVIOR_COLORS, Badge, BarList, Card, LineChart, Progress, Stat, StackedBars, StatusBadge, usePoll } from '../../components/ui.jsx'
 
 const BEHAVIORS = ['Standing', 'Lying_Down', 'Foraging', 'Drinking_Water', 'Rumination']
 
@@ -62,12 +62,16 @@ function Unavailable({ m, what }) {
 
 function VideoTab({ id, v }) {
   if (!v || v.status !== 'completed') return <Unavailable m={v} what="video" />
+  if (v.live) return <div className="notice info">The picture of this camera clip was analysed live (up to {v.detection.max_cows_in_frame} cows at once). There is no annotated video.</div>
   const d = v.detection, b = v.behavior, info = v.video_info
+  const unconfirmed = d.max_cows_in_frame > 0 && v.animal_check?.confirmed === false
   const fr = BEHAVIORS.map((k) => ({ label: k, value: b.observation_fractions?.[k] || 0 }))
   return (
     <div className="stack">
+      {unconfirmed && <div className="notice warn"><b>No cows confirmed.</b> The detector marked something as a cow, but a second check
+        saw no animal in this clip. The boxes, behaviours and score below are probably wrong.</div>}
       <div className="grid grid-4">
-        <Stat label="Tracked cows" value={d.unique_tracks} sub={`max ${d.max_cows_in_frame} in one frame`} />
+        <Stat label="Most cows at once" value={unconfirmed ? 'None confirmed' : d.max_cows_in_frame} sub={unconfirmed ? `${d.max_cows_in_frame} unconfirmed box(es)` : `${d.unique_tracks} tracks (one cow can get several)`} />
         <Stat label="Mean cows / frame" value={fmtNum(d.mean_cows_per_frame, 1)} sub={`${d.frames_analysed} frames analysed`} />
         <Stat label="Detection conf." value={fmtNum(d.mean_detection_conf, 2)} sub={`threshold ${d.conf_threshold}`} />
         <Stat label="Speed" value={`${fmtNum(v.timing.realtime_factor, 2)}×`} sub={`real-time · ${fmtNum(v.timing.total_s, 1)} s total`} />
@@ -134,10 +138,14 @@ function ModelResult({ title, m, posColor }) {
 function AudioTab({ a }) {
   if (!a || a.status !== 'completed') return <Unavailable m={a} what="audio" />
   const s = a.models.stress, c = a.models.call_type
+  const lines = (rows) => {
   const series = []
-  if (s?.available) series.push({ name: 'P(stressed)', color: 'var(--danger)', points: a.timeline.map((w) => ({ x: w.start_s + a.window_s / 2, y: w.p_stressed ?? null })) })
-  if (c?.available) series.push({ name: 'P(high-frequency call)', color: 'var(--info)', points: a.timeline.map((w) => ({ x: w.start_s + a.window_s / 2, y: w.p_HFC ?? null })) })
-  series.push({ name: 'animal-sound score (AudioSet, weak cue)', color: 'var(--muted)', points: a.timeline.map((w) => ({ x: w.start_s + a.window_s / 2, y: w.cattle_sound_score })) })
+  if (s?.available) series.push({ name: 'P(stressed)', color: 'var(--danger)', points: rows.map((w) => ({ x: w.start_s + a.window_s / 2, y: w.p_stressed ?? null })) })
+  if (c?.available) series.push({ name: 'P(high-frequency call)', color: 'var(--info)', points: rows.map((w) => ({ x: w.start_s + a.window_s / 2, y: w.p_HFC ?? null })) })
+  series.push({ name: 'animal-sound score (AudioSet, weak cue)', color: 'var(--muted)', points: rows.map((w) => ({ x: w.start_s + a.window_s / 2, y: w.cattle_sound_score })) })
+  return series
+  }
+  const sides = a.sides ? Object.keys(a.sides) : [null]
   return (
     <div className="stack">
       {a.warnings.map((w) => <div key={w} className="notice warn">{w}</div>)}
@@ -151,11 +159,11 @@ function AudioTab({ a }) {
         <ModelResult title="Stress vs calm (CowRumIA)" m={s} posColor="var(--danger)" />
         <ModelResult title="High vs low frequency call (BovineTalk)" m={c} posColor="var(--info)" />
       </div>
-      <Card title="Window-level timeline">
-        <LineChart series={series} yMax={1} thresholds={[
+      {sides.map((side) => <Card key={side} title={`Window-level timeline${side ? ` (${side})` : ''}`}>
+        <LineChart series={lines(a.timeline.filter((w) => !side || w.side === side))} yMax={1} thresholds={[
           s?.available && { value: s.threshold, color: 'var(--danger)', label: `stress threshold ${s.threshold}` },
           c?.available && { value: c.threshold, color: 'var(--info)', label: `HFC threshold ${c.threshold}` }].filter(Boolean)} />
-      </Card>
+      </Card>)}
       <div className="notice info">{a.interpretation}</div>
     </div>
   )
@@ -198,7 +206,8 @@ function CombinedTab({ r, versions }) {
         <Card title="Separate findings">
           <dl className="kv">
             <dt>Video</dt><dd>{r.video?.status === 'completed'
-              ? `${r.video.detection.unique_tracks} tracked cows; most common behaviour: ${prettyLabel(Object.entries(r.video.behavior.observation_fractions || {}).sort((a, b) => b[1] - a[1])[0]?.[0])}`
+              ? r.video.animal_check?.confirmed === false ? 'No cows confirmed – the video part of the score is unreliable'
+              : `Up to ${r.video.detection.max_cows_in_frame} cows at once; most common behaviour: ${prettyLabel(Object.entries(r.video.behavior.observation_fractions || {}).sort((a, b) => b[1] - a[1])[0]?.[0])}`
               : prettyLabel(r.video?.status)}</dd>
             <dt>Audio: stress</dt><dd>{r.audio?.models?.stress?.prediction ? `${prettyLabel(r.audio.models.stress.prediction)} (P(stressed) ${fmtPct(r.audio.models.stress.file_probability_positive)}, threshold ${fmtPct(r.audio.models.stress.threshold, 0)})` : prettyLabel(r.audio?.status)}</dd>
             <dt>Audio: call type</dt><dd>{r.audio?.models?.call_type?.prediction ? `${r.audio.models.call_type.prediction} (P(HFC) ${fmtPct(r.audio.models.call_type.file_probability_positive)}, threshold ${fmtPct(r.audio.models.call_type.threshold, 0)})` : prettyLabel(r.audio?.status)}</dd>

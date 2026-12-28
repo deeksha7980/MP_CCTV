@@ -35,14 +35,32 @@ def mask(url):
     return re.sub(r"(rtsp://[^:/@]+):[^@]*@", r"\1:***@", url or "")
 
 
+def run_ff(cmd, timeout):
+    """Run ffmpeg/ffprobe. Never raises: a TimeoutExpired traceback would print the URL with the password."""
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="ignore", timeout=timeout,
+                           stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return False, "", f"no complete video after {timeout} s (stream too slow or damaged - check the cable)"
+    return r.returncode == 0, r.stdout, mask(r.stderr.strip()[-300:]) or "no response"
+
+
+def link_loss(url, count=20):
+    """Percentage of full-size packets lost between laptop and camera (None if the host is unknown)."""
+    m = re.search(r"@([^:/@]+)(?::\d+)?/", url)
+    if not m:
+        return None
+    r = subprocess.run(["ping", "-n", str(count), "-w", "1000", "-l", "1400", m.group(1)], capture_output=True, text=True)
+    return round(100 * (1 - min(count, r.stdout.count("TTL=")) / count))
+
+
 def probe(url):
-    r = subprocess.run(["ffprobe", "-v", "error", *RTSP_IN, "-show_entries",
-                        "stream=codec_type,codec_name,width,height,r_frame_rate,sample_rate,channels",
-                        "-of", "json", url], capture_output=True, text=True, timeout=40)
-    if r.returncode != 0:
-        msg = r.stderr.strip().splitlines()[-1] if r.stderr.strip() else "no response"
-        return None, mask(msg).replace(url, mask(url))
-    return json.loads(r.stdout).get("streams", []), None
+    ok, stdout, err = run_ff(["ffprobe", "-v", "error", *RTSP_IN, "-analyzeduration", "3000000", "-show_entries",
+                              "stream=codec_type,codec_name,width,height,r_frame_rate,sample_rate,channels",
+                              "-of", "json", url], 40)
+    if not ok:
+        return None, err.splitlines()[-1]
+    return json.loads(stdout).get("streams", []), None
 
 
 def describe(streams):
@@ -72,8 +90,8 @@ def record(url, seconds, out):
     """Copy the camera's H.264 video as-is; convert its audio (often G.711) to AAC so MP4 can hold it."""
     cmd = ["ffmpeg", "-v", "error", "-y", *RTSP_IN, "-i", url, "-t", str(seconds), "-map", "0:v:0", "-map", "0:a:0?",
            "-c:v", "copy", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", str(out)]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=seconds + 60)
-    return r.returncode == 0 and out.exists() and out.stat().st_size > 0, mask(r.stderr.strip()[-300:])
+    ok, _, err = run_ff(cmd, seconds + 60)
+    return ok and out.exists() and out.stat().st_size > 0, err
 
 
 def main():
@@ -89,6 +107,14 @@ def main():
     out = config.CCTV_DIR / f"check_{datetime.now():%Y%m%d_%H%M%S}"
     out.mkdir(parents=True, exist_ok=True)
     report = {"main_url": mask(main_url), "sub_url": mask(sub_url)}
+
+    loss = link_loss(main_url)
+    report["packet_loss_percent"] = loss
+    if loss == 100:
+        print("0) Cable: the camera does not answer ping (it may be off, unplugged, or at another address)")
+    elif loss is not None:
+        print(f"0) Cable: {loss}% of large packets lost -> " + ("OK" if loss == 0 else
+              "BAD LINK: HD video will fail. Re-seat or replace the network cable, or try another USB port/adapter."))
 
     print(f"1) Streams\n   main: {mask(main_url)}")
     streams, err = probe(main_url)
@@ -106,8 +132,7 @@ def main():
 
     print("2) Snapshot")
     snap = out / "snapshot.jpg"
-    subprocess.run(["ffmpeg", "-v", "error", "-y", *RTSP_IN, "-i", main_url, "-frames:v", "1", "-q:v", "3", str(snap)],
-                   capture_output=True, timeout=60)
+    run_ff(["ffmpeg", "-v", "error", "-y", *RTSP_IN, "-i", main_url, "-frames:v", "1", "-q:v", "3", str(snap)], 60)
     print(f"   {'saved ' + str(snap) if snap.exists() else 'FAILED'}")
 
     print("3) 15 s test recording + microphone level (make a sound near the camera now)")
@@ -142,7 +167,8 @@ def main():
         print(f"   job {job_id}: {j['status']} in {j['runtime_s']} s")
         if v.get("status") == "completed":
             d = v["detection"]
-            print(f"   video: {d['unique_tracks']} tracked cows (max {d['max_cows_in_frame']} per frame); behaviour "
+            print(f"   video: up to {d['max_cows_in_frame']} cows at once"
+                  f"{' (NOT CONFIRMED: no animal seen by the second check)' if (v.get('animal_check') or {}).get('confirmed') is False else ''}; behaviour "
                   f"{ {k: round(x, 2) for k, x in v['behavior']['observation_fractions'].items()} }")
         for k, m in (au.get("models") or {}).items():
             if m.get("available"):

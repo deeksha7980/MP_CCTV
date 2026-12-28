@@ -15,7 +15,14 @@ async function request(path, options = {}) {
 export const api = {
   health: () => request('/api/health'),
   models: () => request('/api/models'),
-  jobs: (limit = 50, offset = 0) => request(`/api/jobs?limit=${limit}&offset=${offset}`),
+  jobs: (limit = 50, offset = 0, source = '') => request(`/api/jobs?limit=${limit}&offset=${offset}${source ? `&source=${source}` : ''}`),
+  cctvStatus: () => request('/api/cctv/status'),
+  cctvStart: () => request('/api/cctv/start', { method: 'POST' }),
+  cctvStop: () => request('/api/cctv/stop', { method: 'POST' }),
+  farmSummary: () => request('/api/farm/summary'),
+  farmActivity: (day) => request(`/api/farm/activity${day ? `?day=${day}` : ''}`),
+  farmAlerts: () => request('/api/farm/alerts'),
+  alertSeen: (id) => request(`/api/farm/alerts/${id}/seen`, { method: 'POST' }),
   job: (id) => request(`/api/jobs/${id}`),
   jobStatus: (id) => request(`/api/jobs/${id}/status`),
   deleteJob: (id) => request(`/api/jobs/${id}`, { method: 'DELETE' }),
@@ -27,11 +34,12 @@ export const api = {
   artifactUrl: (id, name, download = false) => `/api/jobs/${id}/artifacts/${name}${download ? '?download=true' : ''}`,
 
   // XHR so we can report upload progress.
-  createJob({ video, audio }, onProgress) {
+  createJob({ video, audio, audioRight }, onProgress) {
     return new Promise((resolve, reject) => {
       const form = new FormData()
       if (video) form.append('video', video)
       if (audio) form.append('audio', audio)
+      if (audioRight) form.append('audio_right', audioRight)
       const xhr = new XMLHttpRequest()
       xhr.open('POST', '/api/jobs')
       xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded / e.total)
@@ -39,7 +47,7 @@ export const api = {
         let body = {}
         try { body = JSON.parse(xhr.responseText) } catch { /* non-JSON */ }
         if (xhr.status >= 200 && xhr.status < 300) resolve(body)
-        else reject(new Error(body.detail || `Upload failed (${xhr.status})`))
+        else reject(Object.assign(new Error(body.detail || `Upload failed (${xhr.status})`), { status: xhr.status }))
       }
       xhr.onerror = () => reject(new Error('Network error - is the backend running on port 8000?'))
       xhr.send(form)

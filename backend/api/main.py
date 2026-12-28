@@ -14,12 +14,12 @@ from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend import config
 from backend.database import db
-from backend.services import alerts, jobs
+from backend.services import alerts, cctv_service, farm_service, jobs, live_service
 from backend.services.model_registry import registry
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -29,6 +29,7 @@ log = logging.getLogger("cowcare.api")
 async def lifespan(_app):
     startup()
     yield
+    cctv_service.shutdown()
 
 
 app = FastAPI(title="CowCareAI API", version="1.0.0", lifespan=lifespan)
@@ -37,7 +38,8 @@ app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http
 
 JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 ARTIFACTS = {"video": ("annotated.mp4", "video/mp4"), "detections": ("detections.csv", "text/csv"),
-             "result": ("result.json", "application/json"), "alert_frame": ("alert_frame.jpg", "image/jpeg")}
+             "result": ("result.json", "application/json"), "alert_frame": ("alert_frame.jpg", "image/jpeg"),
+             "clip": ("video.mp4", "video/mp4")}  # clip = original camera recording
 STARTED = time.time()
 
 
@@ -61,6 +63,11 @@ def startup():
     if not os.environ.get("COWCARE_NO_WARMUP"):
         import threading
         threading.Thread(target=_warmup, name="cowcare-warmup", daemon=True).start()
+    if config.CCTV_AUTOSTART and cctv_service.configured():
+        try:
+            cctv_service.recorder.start()
+        except ValueError as e:
+            log.error("CCTV autostart failed: %s", e)
     log.info("CowCareAI API ready; ffmpeg=%s telegram=%s", bool(shutil.which("ffmpeg")), alerts.telegram_configured())
 
 
@@ -73,13 +80,13 @@ def _job_or_404(job_id):
     return job
 
 
-async def _save_upload(f: UploadFile, kind: str, dest_dir: Path):
+async def _save_upload(f: UploadFile, kind: str, dest_dir: Path, name: str | None = None):
     ext = Path(f.filename or "").suffix.lower()
     allowed = config.VIDEO_EXTS if kind == "video" else config.AUDIO_EXTS
     if ext not in allowed:
         raise HTTPException(415, f"unsupported {kind} type '{ext}'. Allowed: {sorted(allowed)}")
     limit = (config.MAX_VIDEO_MB if kind == "video" else config.MAX_AUDIO_MB) * 1024 * 1024
-    dest = dest_dir / f"{kind}{ext}"  # server-chosen name; the client filename is never used as a path
+    dest = dest_dir / f"{name or kind}{ext}"  # server-chosen name; the client filename is never used as a path
     size = 0
     with open(dest, "wb") as out:
         while chunk := await f.read(1 << 20):
@@ -96,7 +103,11 @@ async def _save_upload(f: UploadFile, kind: str, dest_dir: Path):
 
 
 @app.post("/api/jobs", status_code=202)
-async def create_job(video: UploadFile | None = File(None), audio: UploadFile | None = File(None)):
+async def create_job(video: UploadFile | None = File(None), audio: UploadFile | None = File(None),
+                     audio_right: UploadFile | None = File(None)):
+    """audio = the only or the left recording; audio_right = optional second (right) recording."""
+    if audio_right and not audio:
+        audio, audio_right = audio_right, None
     if not video and not audio:
         raise HTTPException(400, "upload at least one file: 'video' and/or 'audio'")
     job_id = uuid.uuid4().hex
@@ -105,13 +116,15 @@ async def create_job(video: UploadFile | None = File(None), audio: UploadFile | 
     try:
         v = await _save_upload(video, "video", up) if video else None
         a = await _save_upload(audio, "audio", up) if audio else None
+        a2 = await _save_upload(audio_right, "audio", up, "audio_right") if audio_right else None
     except HTTPException:
         shutil.rmtree(up, ignore_errors=True)
         raise
     db.create_job(job_id, video_name=v[1] if v else None, video_path=str(v[0]) if v else None,
-                  audio_name=a[1] if a else None, audio_path=str(a[0]) if a else None)
+                  audio_name=a[1] if a else None, audio_path=str(a[0]) if a else None,
+                  audio2_name=a2[1] if a2 else None, audio2_path=str(a2[0]) if a2 else None)
     jobs.enqueue(job_id)
-    return {"job_id": job_id, "status": "queued", "video": bool(v), "audio": bool(a)}
+    return {"job_id": job_id, "status": "queued", "video": bool(v), "audio": bool(a), "audio_right": bool(a2)}
 
 
 @app.get("/api/jobs")
@@ -126,6 +139,8 @@ def get_job(job_id: str):
     job = _job_or_404(job_id)
     job.pop("video_path", None)
     job.pop("audio_path", None)
+    job.pop("audio2_path", None)
+    job["simple"] = farm_service.job_view(job) if job["status"] == "completed" else None
     return job
 
 
@@ -160,12 +175,13 @@ def _range_stream(path: Path, start: int, end: int, chunk=1 << 20):
 
 @app.get("/api/jobs/{job_id}/artifacts/{name}")
 def artifact(job_id: str, name: str, request: Request, download: bool = False):
-    _job_or_404(job_id)
-    if name not in ARTIFACTS:
+    job = _job_or_404(job_id)
+    if name not in ARTIFACTS or (name == "clip" and job["source"] != "cctv"):
         raise HTTPException(404, "unknown artifact")
     fname, mime = ARTIFACTS[name]
-    path = (config.JOBS_DIR / job_id / fname).resolve()
-    if config.JOBS_DIR.resolve() not in path.parents or not path.exists():
+    base = config.UPLOADS_DIR if name == "clip" else config.JOBS_DIR
+    path = (base / job_id / fname).resolve()
+    if base.resolve() not in path.parents or not path.exists():
         raise HTTPException(404, "artifact not available")
     size = path.stat().st_size
     headers = {"Accept-Ranges": "bytes"}
@@ -234,6 +250,60 @@ def telegram_status():
 @app.post("/api/telegram/test")
 def telegram_test():
     return alerts.send_test_alert()
+
+
+@app.get("/api/cctv/status")
+def cctv_status():
+    return cctv_service.status()
+
+
+@app.post("/api/cctv/start")
+def cctv_start():
+    try:
+        cctv_service.recorder.start()
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    return cctv_service.status()
+
+
+@app.post("/api/cctv/stop")
+def cctv_stop():
+    cctv_service.recorder.stop()
+    return cctv_service.status()
+
+
+@app.get("/api/cctv/frame.jpg")
+def cctv_frame():
+    """Newest camera picture with boxes; the pages ask for it a few times per second."""
+    if not cctv_service.configured():
+        raise HTTPException(409, "CCTV_RTSP_MAIN_URL is not set in .env")
+    jpeg = live_service.view.jpeg()
+    if jpeg is None:
+        raise HTTPException(503, "no picture from the camera yet")
+    return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/farm/summary")
+def farm_summary():
+    return farm_service.summary()
+
+
+@app.get("/api/farm/activity")
+def farm_activity(day: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")):
+    try:
+        return farm_service.activity(day)
+    except ValueError:
+        raise HTTPException(400, "invalid day")
+
+
+@app.get("/api/farm/alerts")
+def farm_alerts():
+    return {"items": farm_service.farm_alerts(), "telegram": alerts.telegram_configured()}
+
+
+@app.post("/api/farm/alerts/{alert_id}/seen")
+def farm_alert_seen(alert_id: int):
+    return {"changed": farm_service.mark_seen(alert_id)}
 
 
 @app.post("/api/maintenance/cleanup")

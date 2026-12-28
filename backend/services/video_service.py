@@ -78,22 +78,26 @@ class Writer:
             self.cv.release()
 
 
-SHORT = {"Standing": "Standing", "Lying_Down": "Lying", "Foraging": "Foraging", "Drinking_Water": "Drinking",
+SHORT = {"Standing": "Standing", "Lying_Down": "Resting", "Foraging": "Eating", "Drinking_Water": "Drinking",
          "Rumination": "Ruminating"}
 
 
-def draw(frame, dets, scale, t):
+def draw_boxes(frame, dets, scale=1.0, text_scale=0.5):
     for d in dets:
         x1, y1, x2, y2 = (int(v * scale) for v in d["box"])
         lab = d.get("behavior") or "cow"
         col = COLORS.get(lab, COLORS["cow"])
         cv2.rectangle(frame, (x1, y1), (x2, y2), col, 2)
         who = f"Cow {d['track_id']}" if d.get("track_id") is not None else "Cow"
-        txt = f"{who} | {SHORT.get(lab, lab)} {d['behavior_conf']:.0%}" if d.get("behavior") else f"{who} {d['conf']:.0%}"
-        (tw, th), _ = cv2.getTextSize(txt, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+        txt = f"{who}: {SHORT.get(lab, lab)}" if d.get("behavior") else who  # confidences are in detections.csv
+        (tw, th), _ = cv2.getTextSize(txt, cv2.FONT_HERSHEY_SIMPLEX, text_scale, 1)
         cv2.rectangle(frame, (x1, max(0, y1 - th - 6)), (x1 + tw + 4, y1), col, -1)
-        cv2.putText(frame, txt, (x1 + 2, y1 - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
-    stamp = f"t={t:6.2f}s  cows={len(dets)}"
+        cv2.putText(frame, txt, (x1 + 2, y1 - 4), cv2.FONT_HERSHEY_SIMPLEX, text_scale, (255, 255, 255), 1, cv2.LINE_AA)
+
+
+def draw(frame, dets, scale, t):
+    draw_boxes(frame, dets, scale)
+    stamp = f"{t:.1f} s   Cows: {len(dets)}"
     cv2.rectangle(frame, (0, 0), (230, 26), (0, 0, 0), -1)
     cv2.putText(frame, stamp, (6, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1, cv2.LINE_AA)
 
@@ -103,6 +107,38 @@ def cow_class_id(model):
     if len(model.names) == 1:
         return int(next(iter(model.names)))
     return next((int(k) for k, v in model.names.items() if v == "cow"), config.YOLO_COW_CLASS)
+
+
+COCO_ANIMALS = list(range(14, 24))  # bird ... giraffe; cows are often labelled horse, sheep or dog in barn footage
+
+
+def animal_score(frame):
+    """Best COCO animal confidence in one frame (0 if none), or None if the model is missing."""
+    model = registry.scene_checker()
+    if model is None:
+        return None
+    with registry.scene_lock:
+        b = model.predict(frame, imgsz=640, conf=0.01, classes=COCO_ANIMALS, verbose=False, device="cpu")[0].boxes
+    return float(b.conf.max()) if len(b) else 0.0
+
+
+def detect_cows(detector, frame, cow_cls):
+    """One detector + ByteTrack step on a BGR frame (shared by uploads and the live view)."""
+    r = detector.track(frame, persist=True, tracker="bytetrack.yaml", classes=[cow_cls],
+                       conf=config.DETECT_CONF, imgsz=config.DETECT_IMGSZ, verbose=False, device="cpu")[0]
+    b = r.boxes
+    xyxy = b.xyxy.numpy() if len(b) else np.zeros((0, 4))
+    confs = b.conf.numpy() if len(b) else np.zeros(0)
+    ids = b.id.numpy().astype(int) if (len(b) and b.id is not None) else [None] * len(xyxy)
+    return [dict(box=xyxy[i].tolist(), conf=float(confs[i]), track_id=None if ids[i] is None else int(ids[i]))
+            for i in range(len(xyxy))]
+
+
+def classify_crops(frame, xyxy, heads):
+    """Behaviour of each box: (primary probabilities, posture labels, activity labels)."""
+    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    emb = registry.crop_embedder()(crop_boxes(rgb, xyxy)).astype(np.float32)
+    return heads["primary"].predict_proba(emb), heads["posture"].predict(emb), heads["activity"].predict(emb)
 
 
 def analyze_video(path, out_dir, progress=lambda f, s: None):
@@ -128,7 +164,6 @@ def analyze_video(path, out_dir, progress=lambda f, s: None):
         raise RuntimeError(f"cow detector weights missing: {config.YOLO_WEIGHTS}")
     cow_cls = cow_class_id(detector)
     heads = registry.behavior_heads()
-    embedder = registry.crop_embedder() if heads else None
     classes = list(heads["primary"].classes_) if heads else []
     beh_every = max(1, int(round(config.VIDEO_SAMPLE_FPS / max(config.VIDEO_BEHAVIOR_FPS, 0.1))))
     smooth_n = max(1, int(round(2.0 * fps / stride / beh_every)))  # ~2 s of behaviour samples per track
@@ -146,6 +181,8 @@ def analyze_video(path, out_dir, progress=lambda f, s: None):
     track_obs = defaultdict(list)
     last = []
     det_time = beh_time = 0.0
+    scene_every = max(1, n_frames // config.SCENE_CHECK_FRAMES)
+    scene_scores = []
     idx = 0
     try:
         while True:
@@ -153,17 +190,13 @@ def analyze_video(path, out_dir, progress=lambda f, s: None):
             if not ok:
                 break
             t = idx / fps
+            if idx % scene_every == scene_every // 2 and max(scene_scores, default=0) < config.SCENE_CHECK_MIN_SCORE:
+                if (s := animal_score(frame)) is not None:
+                    scene_scores.append(s)  # stops looking as soon as an animal is confirmed
             if idx % stride == 0:
                 t0 = time.time()
-                r = detector.track(frame, persist=True, tracker="bytetrack.yaml", classes=[cow_cls],
-                                   conf=config.DETECT_CONF, imgsz=config.DETECT_IMGSZ, verbose=False, device="cpu")[0]
+                dets = detect_cows(detector, frame, cow_cls)
                 det_time += time.time() - t0
-                b = r.boxes
-                xyxy = b.xyxy.numpy() if len(b) else np.zeros((0, 4))
-                confs = b.conf.numpy() if len(b) else np.zeros(0)
-                ids = b.id.numpy().astype(int) if (len(b) and b.id is not None) else [None] * len(xyxy)
-                dets = [dict(box=xyxy[i].tolist(), conf=float(confs[i]), track_id=None if ids[i] is None else int(ids[i]))
-                        for i in range(len(xyxy))]
                 # behaviour every `beh_every` samples, or immediately when a track has no label yet
                 run_beh = sample_i % beh_every == 0 or any(d["track_id"] not in last_label for d in dets)
                 sample_i += 1
@@ -173,11 +206,7 @@ def analyze_video(path, out_dir, progress=lambda f, s: None):
                             d.update(last_label[d["track_id"]])
                 if heads and len(dets) and run_beh:
                     t1 = time.time()
-                    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                    emb = embedder(crop_boxes(rgb, xyxy)).astype(np.float32)
-                    P = heads["primary"].predict_proba(emb)
-                    post = heads["posture"].predict(emb)
-                    act = heads["activity"].predict(emb)
+                    P, post, act = classify_crops(frame, np.array([d["box"] for d in dets]), heads)
                     beh_time += time.time() - t1
                     for i, d in enumerate(dets):
                         key = d["track_id"] if d["track_id"] is not None else f"u{idx}_{i}"
@@ -230,7 +259,11 @@ def analyze_video(path, out_dir, progress=lambda f, s: None):
     return dict(
         status="completed", video_info=info, annotated_video="annotated.mp4", detections_csv="detections.csv",
         encoder=writer.encoder,
-        detection=dict(model=config.YOLO_WEIGHTS.name, cow_class_id=cow_cls, imgsz=config.DETECT_IMGSZ,
+        animal_check=dict(available=bool(scene_scores), frames=len(scene_scores),
+                          best_score=round(max(scene_scores), 3) if scene_scores else None,
+                          threshold=config.SCENE_CHECK_MIN_SCORE,
+                          confirmed=max(scene_scores) >= config.SCENE_CHECK_MIN_SCORE if scene_scores else None),
+        detection=dict(model=config.YOLO_WEIGHTS.name, general_cow_conf=config.GENERAL_COW_CONF, cow_class_id=cow_cls, imgsz=config.DETECT_IMGSZ,
                        conf_threshold=config.DETECT_CONF,
                        frames_analysed=len(counts_timeline), mean_cows_per_frame=round(float(np.mean(cows)), 2) if cows else 0,
                        max_cows_in_frame=int(max(cows)) if cows else 0, unique_tracks=len(track_obs),

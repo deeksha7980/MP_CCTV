@@ -300,7 +300,7 @@ cropping each cow for the behaviour model.
    fine detail with big-picture context.
 3. A **head** looks at every position of three grids (fine, medium, coarse – for small, medium and large cows) and
    predicts: "is there a cow centred here, and where are its 4 edges?" plus a confidence.
-4. **Non-maximum suppression** removes duplicate boxes for the same cow; boxes below **confidence 0.30** are dropped.
+4. **Non-maximum suppression** removes duplicate boxes for the same cow; boxes below **confidence 0.35** are dropped.
 
 YOLO11n ("nano") is the smallest version (~2.6 million numbers) – chosen because it runs on a laptop CPU at
 ~90 ms per frame.

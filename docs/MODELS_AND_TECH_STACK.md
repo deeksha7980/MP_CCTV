@@ -95,7 +95,7 @@ Files: `models/audio_call_type/model.joblib`.
    Images are 416 px; total ≈45 minutes. A third stage was tried and rejected because it was not better on validation.
 3. **ByteTrack** links boxes across frames so each cow keeps an ID; IDs are used to smooth behaviour labels and to
    build per-cow summaries. (IDs can switch when cows overlap – they are not permanent identities.)
-4. Confidence threshold **0.30** (chosen on validation videos).
+4. Confidence threshold **0.35** (best F1 on validation videos).
 
 **Test result (81 unseen videos, 485 keyframes, 3,677 cows):** AP50 **0.777** (COCO model: 0.22), precision 0.74,
 recall 0.71, average count error 1.7 cows per frame.
